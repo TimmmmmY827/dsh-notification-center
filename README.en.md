@@ -13,10 +13,14 @@ A **notification center** for DSH: when a conversation or task finishes, it pops
 
 1. **Completions in any session are announced**: page polling no longer filters by session (the original
    only announced the conversation currently open in the page).
-2. **Host fallback when the page cannot notify**: a long-minimized tab gets frozen/discarded, so page JS
-   stops running and neither the browser notification nor the sound can fire. The host process then shows a
-   small always-on-top window (bottom-right, closes after 10s, with a system sound) — independent of the
-   Windows notification settings.
+2. **Host fallback when the page cannot notify — and by default every alert shows the host window**:
+   a long-minimized tab gets frozen/discarded, so page JS stops running and neither the browser
+   notification nor the sound can fire. The host process then shows a small always-on-top window
+   (bottom-right, closes after 10s, with a system sound) — independent of the Windows notification settings.
+   - Default policy `always`: the host window also appears while the page is open (more reliable; the page
+     then only tops up its sound instead of showing a second browser notification)
+   - To restore "browser notification while the page is alive, host window only for frozen/closed pages", set
+     `DSH_NOTIFY_POPUP_MODE=auto` and restart DSH
    - Windows toasts are deliberately not used: a non-packaged desktop process on Windows 11 cannot get a
      toast displayed (it never reaches the shell notification database), even with a registered AUMID.
 3. **Fix: silent notifications after a plugin reload**: queue ids started at 0, so after a reload every

@@ -4,7 +4,26 @@
 
 > ⚠️ 本插件为第三方社区插件，**非 DeepSeek Harness 官方出品**。
 
+> 本仓库是 [610la/dsh-notification-center](https://github.com/610la/dsh-notification-center) 的 fork，
+> 改动见下方「本 fork 的改动」。
+
 DSH 的**通知中心**：对话、任务完成后，自动在浏览器弹出**系统通知**并播放**提示音效**——切到别的窗口也不会错过。
+
+## 本 fork 的改动
+
+1. **任意会话完成都会提醒**：页面轮询不再按会话过滤（原版只提醒「当前页面打开的那个会话」）。
+2. **页面无法通知时有宿主兜底**：浏览器最小化久了会被冻结/休眠（甚至被丢弃），页面 JS 停止运行，
+   浏览器通知和音效都发不出来。此时宿主进程会弹一个**置顶小窗**（右下角、10 秒自动关闭、带系统提示音），
+   不依赖 Windows 通知设置。
+   - 不采用 Windows toast：非打包桌面进程在 Windows 11 上发的 toast 不会进入系统通知数据库
+     （`%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`），即根本不会显示。
+3. **修复插件重载后通知静默**：内存队列的事件 id 由 0 起步，重载后页面里的 `lastId` 会大于新 id，
+   之后的事件全被 `after` 过滤。改为时间戳起步。
+4. **等待用户输入/审批都会提醒**：`ask_user_question` 立即提醒；审批走 `approval/request` 瀑布钩子
+   （仅当会话策略真的要求用户决策时触发，不会误报）。
+5. **诊断/测试端点**：
+   - `GET /dsh-notification-center/diag` — 补丁版本、页面轮询状态、最近事件与入队记录
+   - `GET /dsh-notification-center/native-test?title=&body=` — 立刻弹一个宿主置顶窗
 
 ## 功能一览
 

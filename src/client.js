@@ -337,6 +337,17 @@ const handleItem = (item) => {
   // label (报错/超长/阻塞/其他/手动) instead of all collapsing to "对话".
   history.push({ kind: key, title: item.title, body: item.body, at: item.at || Date.now() })
   if (history.length > 20) history.shift()
+  // The host may already have surfaced this event itself (see the host half's
+  // fallback notification, used when the page is not polling — minimized and
+  // frozen, or closed). In that case only top up the sound and keep the entry
+  // in the recent-events list instead of showing a second browser notification.
+  if (item.nativeNotified === true) {
+    if (settings.sound && (!conf || conf.soundOn !== false)) {
+      if (conf) playCat(conf)
+      else playTone('chime', 1)
+    }
+    return
+  }
   if (item.kind !== 'test') {
     if (!conf || (conf.notify === false && conf.soundOn === false)) return
   }
@@ -365,7 +376,10 @@ const poll = async () => {
   if (polling) return
   polling = true
   try {
-    const url = POLL_URL + '?session=' + encodeURIComponent(sessionId) + '&after=' + lastId
+    // No `session` parameter: the host returns records for every session when
+    // the filter is absent, so a completion in any conversation is announced
+    // (previously only the conversation open in this page produced a notice).
+    const url = POLL_URL + '?after=' + lastId
     const res = await fetch(url)
     const data = await res.json()
     if (data && Array.isArray(data.items) && data.items.length) {

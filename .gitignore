@@ -2,7 +2,9 @@
 node_modules/
 
 # build artifacts (rebuilt by `npm run build` / prepublishOnly)
-lib/
+# This fork commits lib/ on purpose: `dsh plugin --profile web add github:<user>/<repo>`
+# installs the repository as-is and does not run the build, so lib/ must be present.
+# lib/
 
 # npm tarballs
 *.tgz

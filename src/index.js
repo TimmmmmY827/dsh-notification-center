@@ -1,14 +1,132 @@
 // DSH host half: completion notifications for conversation / task events.
 // Provides a JSON poll endpoint under /dsh-notification-center/ that the
 // browser client fetches. Install as a host composition plugin (cordis.yml).
+import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// Fallback notification for when the page cannot deliver one.
+// A browser notification is created by page code, which never runs while the
+// tab is frozen, discarded, or closed — so the host shows a small always-on-top
+// window instead. Windows toasts are intentionally not used: a non-packaged
+// desktop process cannot get a toast displayed on Windows 11 (the toast never
+// reaches the shell notification database, with or without a registered AUMID),
+// while a plain top-level window has no such restriction.
+const NATIVE_COOLDOWN_MS = 1500
+// While the page polls normally it shows the browser notification itself, so the
+// host window stays silent; only a page that has not polled for this long (frozen,
+// discarded, closed) gets the host window.
+const NATIVE_SKIP_IF_CLIENT_POLLED_MS = 6000
+
+const POPUP_SCRIPT = `param([string]$Title = "DeepSeek Harness", [string]$Body = "", [int]$Seconds = 10)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$form = New-Object System.Windows.Forms.Form
+$form.FormBorderStyle = "None"
+$form.StartPosition = "Manual"
+$form.TopMost = $true
+$form.ShowInTaskbar = $false
+$form.BackColor = [System.Drawing.Color]::FromArgb(30, 32, 38)
+$form.Size = New-Object System.Drawing.Size(380, 100)
+$area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$form.Location = New-Object System.Drawing.Point(($area.Right - 400), ($area.Bottom - 130))
+$lblTitle = New-Object System.Windows.Forms.Label
+$lblTitle.Text = $Title
+$lblTitle.ForeColor = [System.Drawing.Color]::FromArgb(240, 244, 250)
+$lblTitle.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 11, [System.Drawing.FontStyle]::Bold)
+$lblTitle.AutoSize = $false
+$lblTitle.Size = New-Object System.Drawing.Size(360, 28)
+$lblTitle.Location = New-Object System.Drawing.Point(12, 10)
+$lblBody = New-Object System.Windows.Forms.Label
+$lblBody.Text = $Body
+$lblBody.ForeColor = [System.Drawing.Color]::FromArgb(190, 200, 215)
+$lblBody.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 9)
+$lblBody.AutoSize = $false
+$lblBody.Size = New-Object System.Drawing.Size(356, 50)
+$lblBody.Location = New-Object System.Drawing.Point(12, 38)
+$form.Controls.Add($lblTitle)
+$form.Controls.Add($lblBody)
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = $Seconds * 1000
+$timer.Add_Tick({ $form.Close() })
+$timer.Start()
+try { [System.Media.SystemSounds]::Exclamation.Play() } catch { }
+[void]$form.ShowDialog()
+`
+
+let popupScriptPath = null
+function ensurePopupScript() {
+  if (popupScriptPath !== null) return popupScriptPath
+  try {
+    const path = join(tmpdir(), 'dsh-notification-center-popup.ps1')
+    writeFileSync(path, POPUP_SCRIPT, 'utf8')
+    popupScriptPath = path
+    return path
+  } catch (_) {
+    return null
+  }
+}
+
 export default {
   name: 'dsh-notification-center',
   inject: ['webServer'],
   apply(ctx) {
     // ---- in-memory completion queue (JSON-safe records only) ----
-    let seq = 0
+    // Ids start from the current timestamp: the queue belongs to one plugin
+    // instance, so a reload that restarted the counter at 0 would leave every
+    // page's `lastId` ahead of the new ids and silently filter out all records
+    // produced afterwards.
+    let seq = Date.now()
     const queue = []
     const MAX_QUEUE = 100
+    let lastPollAt = 0
+    let lastPollHadSession = null
+    let lastNativeAt = 0
+    // Diagnostics: last session events and last queued records (GET /dsh-notification-center/diag).
+    const recentEvents = []
+    const recentPushes = []
+    const noteEvent = (event) => {
+      try {
+        const item = { t: String(event && event.type), at: Date.now() }
+        if (event && event.data && typeof event.data.name === 'string') item.name = event.data.name
+        recentEvents.push(item)
+        if (recentEvents.length > 30) recentEvents.shift()
+      } catch (_) { /* ignore */ }
+    }
+
+    /** Always-on-top host window; silent failure, never affects the queue or the page. */
+    const showNativeToast = (title, body) => {
+      if (process.platform !== 'win32') return false
+      const script = ensurePopupScript()
+      if (script === null) return false
+      try {
+        const child = spawn('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+          '-File', script,
+          '-Title', String(title || 'DeepSeek Harness'),
+          '-Body', String(body || ''),
+          '-Seconds', '10',
+        ], { detached: true, stdio: 'ignore', windowsHide: true })
+        child.unref()
+        return true
+      } catch (_) {
+        return false
+      }
+    }
+
+    /** Skip the host window while the page keeps polling (the page shows the
+     *  browser notification + sound itself); only a page that stopped polling for
+     *  a while — minimized and frozen/discarded, or closed — gets the host window. */
+    const shouldNotifyNatively = (rec) => {
+      if (process.platform !== 'win32') return false
+      if (rec.kind === 'turn' && rec.reason === 'manual') return false // 手动停止不提醒
+      const now = Date.now()
+      if (now - lastNativeAt < NATIVE_COOLDOWN_MS) return false
+      if (now - lastPollAt < NATIVE_SKIP_IF_CLIENT_POLLED_MS) return false
+      return true
+    }
+
     const push = (sessionId, kind, title, body, extra) => {
       seq += 1
       const rec = { id: seq, sessionId: sessionId || '', kind, title, body, at: Date.now() }
@@ -17,6 +135,12 @@ export default {
       }
       queue.push(rec)
       if (queue.length > MAX_QUEUE) queue.shift()
+      recentPushes.push({ kind: rec.kind || '', title: rec.title || '', at: rec.at })
+      if (recentPushes.length > 20) recentPushes.shift()
+      if (shouldNotifyNatively(rec)) {
+        lastNativeAt = Date.now()
+        if (showNativeToast(rec.title, rec.body)) rec.nativeNotified = true
+      }
     }
 
     // Turn ended: carry the durable stop reason so the client can decide
@@ -32,11 +156,19 @@ export default {
     }
     ctx.on('session/event', (session, event) => {
       if (!session || !event) return
+      noteEvent(event)
       const sid = session.id ? String(session.id) : ''
+
+      // Approvals are announced from the `approval/request` waterfall below, which
+      // only runs when the session policy actually asks the user (`decide()` returns
+      // immediately for `never`). Do NOT infer a wait from the approval/asked →
+      // approval/decided gap: on an auto-decided tool call the two events can be
+      // more than ten seconds apart, which would produce false alarms.
 
       // The model calls ask_user_question → it blocks until the user answers.
       // Notify immediately so the user knows a question is waiting.
-      if (event.type === 'tool/call' && event.data && event.data.name === 'ask_user_question') {
+      const toolName = event.type === 'tool/call' && event.data && typeof event.data.name === 'string' ? event.data.name : ''
+      if (toolName === 'ask_user_question' || toolName === 'user_question' || toolName === 'ask_user') {
         let body = '模型正在向你提问'
         try {
           const args = JSON.parse(event.data.arguments || '{}')
@@ -198,7 +330,37 @@ export default {
             return
           }
 
+          if (pathname === '/dsh-notification-center/diag') {
+            // Diagnostics: patch marker, page polling state, recent events/records.
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+            res.end(JSON.stringify({
+              ok: true,
+              patch: 'host-popup-v3',
+              platform: process.platform,
+              lastPollAt,
+              pollAgeMs: lastPollAt === 0 ? null : Date.now() - lastPollAt,
+              lastPollHadSession,
+              lastNativeAt,
+              queueLength: queue.length,
+              lastId: seq,
+              recentEvents,
+              recentPushes,
+            }))
+            return
+          }
+
+          if (pathname === '/dsh-notification-center/native-test') {
+            const title = url.searchParams.get('title') || 'DSH 原生通知测试'
+            const body = url.searchParams.get('body') || '来自宿主进程的 Windows 通知'
+            const sent = showNativeToast(title, body)
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+            res.end(JSON.stringify({ ok: sent, title, body }))
+            return
+          }
+
           const session = url.searchParams.get('session') || ''
+          lastPollAt = Date.now()
+          lastPollHadSession = session !== ''
           const after = Number(url.searchParams.get('after')) || 0
           const items = []
           for (const q of queue) {

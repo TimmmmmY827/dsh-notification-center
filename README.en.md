@@ -4,7 +4,30 @@ English | [中文](https://github.com/610la/dsh-notification-center/blob/main/RE
 
 > ⚠️ This is a third-party community plugin, **not an official DeepSeek Harness product**.
 
+> This repository is a fork of [610la/dsh-notification-center](https://github.com/610la/dsh-notification-center).
+> See "Changes in this fork" below.
+
 A **notification center** for DSH: when a conversation or task finishes, it pops a **browser system notification** and plays a **sound alert** — so you never miss a completed task, even in another window.
+
+## Changes in this fork
+
+1. **Completions in any session are announced**: page polling no longer filters by session (the original
+   only announced the conversation currently open in the page).
+2. **Host fallback when the page cannot notify**: a long-minimized tab gets frozen/discarded, so page JS
+   stops running and neither the browser notification nor the sound can fire. The host process then shows a
+   small always-on-top window (bottom-right, closes after 10s, with a system sound) — independent of the
+   Windows notification settings.
+   - Windows toasts are deliberately not used: a non-packaged desktop process on Windows 11 cannot get a
+     toast displayed (it never reaches the shell notification database), even with a registered AUMID.
+3. **Fix: silent notifications after a plugin reload**: queue ids started at 0, so after a reload every
+   page's `lastId` was ahead of the new ids and all later records were filtered out. Ids now start from a
+   timestamp.
+4. **Waiting for input/approval is announced**: `ask_user_question` notifies immediately; approvals use the
+   `approval/request` waterfall (only entered when the session policy really requires a user decision),
+   without false positives.
+5. **Diagnostics/test endpoints**:
+   - `GET /dsh-notification-center/diag` — patch marker, page polling state, recent events and records
+   - `GET /dsh-notification-center/native-test?title=&body=` — show the host window immediately
 
 ## Features
 

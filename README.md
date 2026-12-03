@@ -25,8 +25,11 @@ DSH 的**通知中心**：对话、任务完成后，自动在浏览器弹出**�
 4. **等待用户输入/审批都会提醒**：`ask_user_question` 立即提醒；审批走 `approval/request` 瀑布钩子
    （仅当会话策略真的要求用户决策时触发，不会误报）。
 5. **诊断/测试端点**：
-   - `GET /dsh-notification-center/diag` — 补丁版本、页面轮询状态、最近事件与入队记录
-   - `GET /dsh-notification-center/native-test?title=&body=` — 立刻弹一个宿主置顶窗
+   - `GET /dsh-notification-center/diag` — 补丁版本、宿主弹窗模式、页面轮询状态、最近事件与入队记录
+   - `GET /dsh-notification-center/native-test?title=&body=` — 立刻弹一个宿主置顶窗（直连）
+   - `GET /dsh-notification-center/push-test?title=&body=&kind=&reason=` — 走**和真实完成完全相同**的链路
+   - 宿主弹窗的 spawn/exit 诊断日志：`%TEMP%\dsh-notify-popup.log`
+   　（正常应为 `spawn` 后约 10 秒才出现 `exit`；若 `exit` 立刻返回说明窗口没建起来）
 
 ## 功能一览
 
